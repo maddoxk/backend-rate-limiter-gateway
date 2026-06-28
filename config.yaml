@@ -1,0 +1,24 @@
+# Gateway configuration: reverse proxy + per-route distributed rate limiting.
+listen: ":8080"
+upstream: "http://localhost:9000"
+redis_addr: "localhost:6379"
+key_prefix: "rlgw"
+
+routes:
+  # Token-bucket: smooth rate with burst tolerance. Good for write-ish APIs.
+  - path_prefix: "/api/tokens"
+    algorithm: token_bucket
+    capacity: 50         # allow bursts of up to 50 requests
+    rate_per_sec: 200    # sustained 200 req/s per client
+
+  # Sliding-window: precise count over a moving window. Good for strict quotas.
+  - path_prefix: "/api/window"
+    algorithm: sliding_window
+    limit: 100           # at most 100 requests
+    window: 1s           # per rolling 1 second
+
+  # A tighter route to demonstrate aggressive 429 behaviour under bursts.
+  - path_prefix: "/api/strict"
+    algorithm: sliding_window
+    limit: 20
+    window: 1s

@@ -1,0 +1,16 @@
+# Binaries
+/gateway
+/upstream
+/loadtest
+*.exe
+bin/
+dist/
+
+# Go
+*.test
+*.out
+vendor/
+
+# Logs / local
+*.log
+.env

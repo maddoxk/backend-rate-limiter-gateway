@@ -1,0 +1,33 @@
+services:
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 10
+
+  upstream:
+    build:
+      context: .
+      target: upstream
+    expose:
+      - "9000"
+
+  gateway:
+    build:
+      context: .
+      target: gateway
+    depends_on:
+      redis:
+        condition: service_healthy
+      upstream:
+        condition: service_started
+    environment:
+      REDIS_ADDR: "redis:6379"
+      UPSTREAM: "http://upstream:9000"
+      LISTEN: ":8080"
+    ports:
+      - "8080:8080"

@@ -42,15 +42,27 @@ type RouteConfig struct {
 	Window Duration `yaml:"window"` // window size
 }
 
+// Backend selects the rate-limit store implementation.
+type Backend string
+
+const (
+	// BackendMemory is the default in-process store; no external services.
+	BackendMemory Backend = "memory"
+	// BackendRedis is the distributed store shared across gateway replicas.
+	BackendRedis Backend = "redis"
+)
+
 // Config is the full gateway configuration.
 type Config struct {
 	// Listen is the gateway's bind address, e.g. ":8080".
 	Listen string `yaml:"listen"`
 	// Upstream is the backend base URL the proxy forwards to.
 	Upstream string `yaml:"upstream"`
-	// RedisAddr is the Redis host:port.
+	// Store selects the limiter backend: "memory" (default) or "redis".
+	Store Backend `yaml:"store"`
+	// RedisAddr is the Redis host:port (only used when store is "redis").
 	RedisAddr string `yaml:"redis_addr"`
-	// KeyPrefix namespaces all Redis keys for this gateway.
+	// KeyPrefix namespaces all limiter keys for this gateway.
 	KeyPrefix string `yaml:"key_prefix"`
 	// Routes is the ordered list of per-route limiter configs.
 	Routes []RouteConfig `yaml:"routes"`
@@ -84,6 +96,12 @@ func (c *Config) applyEnv() {
 	if v := os.Getenv("REDIS_ADDR"); v != "" {
 		c.RedisAddr = v
 	}
+	if v := os.Getenv("STORE"); v != "" {
+		c.Store = Backend(v)
+	}
+	if c.Store == "" {
+		c.Store = BackendMemory
+	}
 	if c.KeyPrefix == "" {
 		c.KeyPrefix = "rlgw"
 	}
@@ -96,8 +114,15 @@ func (c *Config) validate() error {
 	if c.Upstream == "" {
 		return fmt.Errorf("upstream is required")
 	}
-	if c.RedisAddr == "" {
-		return fmt.Errorf("redis_addr is required")
+	switch c.Store {
+	case BackendMemory:
+		// no external dependencies
+	case BackendRedis:
+		if c.RedisAddr == "" {
+			return fmt.Errorf("redis_addr is required when store is %q", BackendRedis)
+		}
+	default:
+		return fmt.Errorf("unknown store %q (want %q or %q)", c.Store, BackendMemory, BackendRedis)
 	}
 	if len(c.Routes) == 0 {
 		return fmt.Errorf("at least one route is required")

@@ -40,19 +40,37 @@ func main() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	rdb := redis.NewClient(&redis.Options{Addr: cfg.RedisAddr})
-	pingCtx, pingCancel := context.WithTimeout(ctx, 5*time.Second)
-	defer pingCancel()
-	if err := rdb.Ping(pingCtx).Err(); err != nil {
-		logger.Error("redis ping failed", slog.String("addr", cfg.RedisAddr), slog.String("error", err.Error()))
-		os.Exit(1)
+	// Build the pluggable limiter store. Memory is the default and needs no
+	// external services; Redis is opt-in for multi-replica deployments.
+	var (
+		store limiter.Store
+		rdb   limiter.RedisClient
+	)
+	switch cfg.Store {
+	case config.BackendRedis:
+		rdb = redis.NewClient(&redis.Options{Addr: cfg.RedisAddr})
+		pingCtx, pingCancel := context.WithTimeout(ctx, 5*time.Second)
+		if err := rdb.Ping(pingCtx).Err(); err != nil {
+			pingCancel()
+			logger.Error("redis ping failed", slog.String("addr", cfg.RedisAddr), slog.String("error", err.Error()))
+			os.Exit(1)
+		}
+		pingCancel()
+		store, err = limiter.NewRedisStore(ctx, rdb)
+		if err != nil {
+			logger.Error("redis store init failed", slog.String("error", err.Error()))
+			os.Exit(1)
+		}
+	default:
+		store = limiter.NewMemoryStore()
 	}
+	defer store.Close()
 
 	reg := prometheus.NewRegistry()
 	reg.MustRegister(prometheus.NewGoCollector())
 	m := metrics.New(reg)
 
-	router, err := proxy.BuildRouter(ctx, cfg, rdb, limiter.RealClock)
+	router, err := proxy.BuildRouter(cfg, store)
 	if err != nil {
 		logger.Error("router build failed", slog.String("error", err.Error()))
 		os.Exit(1)
@@ -69,9 +87,11 @@ func main() {
 	mux := http.NewServeMux()
 	mux.Handle("/metrics", promhttp.HandlerFor(reg, promhttp.HandlerOpts{}))
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
-		if err := rdb.Ping(r.Context()).Err(); err != nil {
-			http.Error(w, "redis unavailable", http.StatusServiceUnavailable)
-			return
+		if rdb != nil {
+			if err := rdb.Ping(r.Context()).Err(); err != nil {
+				http.Error(w, "redis unavailable", http.StatusServiceUnavailable)
+				return
+			}
 		}
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
@@ -105,5 +125,4 @@ func main() {
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer shutdownCancel()
 	_ = srv.Shutdown(shutdownCtx)
-	_ = rdb.Close()
 }

@@ -2,7 +2,6 @@
 package proxy
 
 import (
-	"context"
 	"sort"
 	"strings"
 
@@ -22,21 +21,18 @@ type Router struct {
 	routes []Route
 }
 
-// BuildRouter constructs limiters for every configured route and returns a
-// Router that matches by longest path prefix.
-func BuildRouter(ctx context.Context, cfg *config.Config, rdb limiter.RedisClient, clock limiter.Clock) (*Router, error) {
+// BuildRouter constructs limiters for every configured route over the given
+// store and returns a Router that matches by longest path prefix.
+func BuildRouter(cfg *config.Config, store limiter.Store) (*Router, error) {
 	routes := make([]Route, 0, len(cfg.Routes))
 	for _, rc := range cfg.Routes {
-		var (
-			lim limiter.Limiter
-			err error
-		)
-		switch rc.Algorithm {
-		case limiter.TokenBucket:
-			lim, err = limiter.NewTokenBucket(ctx, rdb, cfg.KeyPrefix+rc.PathPrefix, rc.Capacity, rc.RatePerSec, clock)
-		case limiter.SlidingWindow:
-			lim, err = limiter.NewSlidingWindow(ctx, rdb, cfg.KeyPrefix+rc.PathPrefix, rc.Window.StdDuration(), rc.Limit, clock)
-		}
+		lim, err := limiter.New(store, cfg.KeyPrefix+rc.PathPrefix, limiter.Params{
+			Algorithm:  rc.Algorithm,
+			Capacity:   rc.Capacity,
+			RatePerSec: rc.RatePerSec,
+			Window:     rc.Window.StdDuration(),
+			Limit:      rc.Limit,
+		})
 		if err != nil {
 			return nil, err
 		}

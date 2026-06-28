@@ -46,6 +46,57 @@ routes:
 	}
 }
 
+func TestLoad_DefaultsToMemoryStore(t *testing.T) {
+	p := writeTemp(t, `
+listen: ":8080"
+upstream: "http://localhost:9000"
+routes:
+  - path_prefix: "/x"
+    algorithm: token_bucket
+    capacity: 1
+    rate_per_sec: 1
+`)
+	cfg, err := Load(p)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if cfg.Store != BackendMemory {
+		t.Fatalf("expected default store %q, got %q", BackendMemory, cfg.Store)
+	}
+}
+
+func TestLoad_RedisStoreRequiresAddr(t *testing.T) {
+	p := writeTemp(t, `
+listen: ":8080"
+upstream: "http://localhost:9000"
+store: "redis"
+routes:
+  - path_prefix: "/x"
+    algorithm: token_bucket
+    capacity: 1
+    rate_per_sec: 1
+`)
+	if _, err := Load(p); err == nil {
+		t.Fatal("expected error: redis store without redis_addr")
+	}
+}
+
+func TestLoad_RejectsUnknownStore(t *testing.T) {
+	p := writeTemp(t, `
+listen: ":8080"
+upstream: "http://localhost:9000"
+store: "cassandra"
+routes:
+  - path_prefix: "/x"
+    algorithm: token_bucket
+    capacity: 1
+    rate_per_sec: 1
+`)
+	if _, err := Load(p); err == nil {
+		t.Fatal("expected error for unknown store backend")
+	}
+}
+
 func TestLoad_RejectsBadAlgorithm(t *testing.T) {
 	p := writeTemp(t, `
 listen: ":8080"

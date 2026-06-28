@@ -1,6 +1,10 @@
 # Gateway configuration: reverse proxy + per-route distributed rate limiting.
 listen: ":8080"
 upstream: "http://localhost:9000"
+
+# Limiter backend: "memory" (default, no external services) or "redis"
+# (distributed across replicas). Override at runtime with STORE / REDIS_ADDR.
+store: "memory"
 redis_addr: "localhost:6379"
 key_prefix: "rlgw"
 

@@ -14,6 +14,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"runtime"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -27,6 +28,10 @@ type Scenario struct {
 	Path        string `json:"path"`
 	Requests    int    `json:"requests"`
 	Concurrency int    `json:"concurrency"`
+	// Clients is the number of distinct simulated client IPs the requests are
+	// spread over (via X-Forwarded-For). 1 = single hammering client (worst
+	// case 429 burst); many = realistic multi-tenant traffic.
+	Clients     int    `json:"clients"`
 	Description string `json:"description"`
 }
 
@@ -51,7 +56,9 @@ type Result struct {
 type Report struct {
 	GeneratedAt string   `json:"generated_at"`
 	Target      string   `json:"target"`
+	Backend     string   `json:"backend"`
 	GoVersion   string   `json:"go_version"`
+	NumCPU      int      `json:"num_cpu"`
 	Results     []Result `json:"results"`
 }
 
@@ -60,23 +67,34 @@ func main() {
 	out := flag.String("out", "bench/results.json", "output JSON file")
 	requests := flag.Int("requests", 20000, "requests per scenario")
 	concurrency := flag.Int("concurrency", 200, "concurrent workers")
+	backend := flag.String("backend", "memory", "limiter backend the target gateway is using (for the report)")
 	flag.Parse()
 
 	scenarios := []Scenario{
 		{
-			Name: "token_bucket_burst", Algorithm: "token_bucket", Path: "/api/tokens",
-			Requests: *requests, Concurrency: *concurrency,
-			Description: "Token bucket: capacity 50, 200 req/s sustained. Heavy burst -> some 429s.",
+			Name: "token_bucket_single_client_burst", Algorithm: "token_bucket", Path: "/api/tokens",
+			Requests: *requests, Concurrency: *concurrency, Clients: 1,
+			Description: "Token bucket (cap 50, 200/s) hammered by ONE client: worst-case burst, most requests shed with 429.",
 		},
 		{
-			Name: "sliding_window_steady", Algorithm: "sliding_window", Path: "/api/window",
-			Requests: *requests, Concurrency: *concurrency,
-			Description: "Sliding window: 100 req/s. Sustained overload -> proportional 429s.",
+			Name: "sliding_window_single_client_overload", Algorithm: "sliding_window", Path: "/api/window",
+			Requests: *requests, Concurrency: *concurrency, Clients: 1,
+			Description: "Sliding window (100/s) sustained overload from ONE client: precise per-window admission, rest 429.",
 		},
 		{
-			Name: "sliding_window_strict", Algorithm: "sliding_window", Path: "/api/strict",
-			Requests: *requests, Concurrency: *concurrency,
-			Description: "Strict sliding window: 20 req/s. Aggressive 429 rejection under burst.",
+			Name: "sliding_window_strict_single_client", Algorithm: "sliding_window", Path: "/api/strict",
+			Requests: *requests, Concurrency: *concurrency, Clients: 1,
+			Description: "Strict sliding window (20/s) from ONE client: aggressive 429 rejection under burst.",
+		},
+		{
+			Name: "token_bucket_multi_tenant", Algorithm: "token_bucket", Path: "/api/tokens",
+			Requests: *requests, Concurrency: *concurrency, Clients: 2000,
+			Description: "Token bucket across 2000 distinct client IPs: realistic multi-tenant traffic, most requests admitted.",
+		},
+		{
+			Name: "sliding_window_multi_tenant", Algorithm: "sliding_window", Path: "/api/window",
+			Requests: *requests, Concurrency: *concurrency, Clients: 2000,
+			Description: "Sliding window across 2000 distinct client IPs: per-client isolation keeps healthy clients flowing.",
 		},
 	}
 
@@ -93,7 +111,9 @@ func main() {
 	report := Report{
 		GeneratedAt: time.Now().UTC().Format(time.RFC3339),
 		Target:      *target,
+		Backend:     *backend,
 		GoVersion:   goVersion(),
+		NumCPU:      runtime.NumCPU(),
 	}
 
 	for _, sc := range scenarios {
@@ -137,8 +157,13 @@ func runScenario(client *http.Client, base string, sc Scenario) Result {
 	close(jobs)
 
 	url := base + sc.Path
+	clients := sc.Clients
+	if clients < 1 {
+		clients = 1
+	}
 	start := time.Now()
 	var wg sync.WaitGroup
+	var reqSeq int64
 	for w := 0; w < sc.Concurrency; w++ {
 		wg.Add(1)
 		go func() {
@@ -146,6 +171,10 @@ func runScenario(client *http.Client, base string, sc Scenario) Result {
 			for range jobs {
 				reqStart := time.Now()
 				req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, url, nil)
+				// Spread load across `clients` simulated client IPs so the
+				// gateway rate-limits per client, not per process.
+				n := atomic.AddInt64(&reqSeq, 1) % int64(clients)
+				req.Header.Set("X-Forwarded-For", fmt.Sprintf("10.%d.%d.%d", (n>>16)&0xff, (n>>8)&0xff, n&0xff))
 				resp, err := client.Do(req)
 				elapsed := time.Since(reqStart).Seconds() * 1000.0
 				if err != nil {
@@ -227,8 +256,5 @@ func dir(path string) string {
 }
 
 func goVersion() string {
-	b, err := os.ReadFile("/proc/self/comm")
-	_ = b
-	_ = err
-	return "go1.22"
+	return runtime.Version()
 }

@@ -26,6 +26,7 @@ services:
       upstream:
         condition: service_started
     environment:
+      STORE: "redis"
       REDIS_ADDR: "redis:6379"
       UPSTREAM: "http://upstream:9000"
       LISTEN: ":8080"

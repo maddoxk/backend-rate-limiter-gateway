@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Rate-Limiter Gateway — Benchmark Dashboard</title>
+<meta name="description" content="Measured throughput, latency percentiles and 429 rate for a Go reverse-proxy API gateway with token-bucket and sliding-window rate limiting." />
+<link rel="preconnect" href="https://cdn.jsdelivr.net" />
+<style>
+  :root{
+    --bg:#0b1020; --panel:#141a2e; --panel2:#1b2440; --ink:#e8ecf7; --muted:#9aa6c7;
+    --accent:#5b8cff; --accent2:#27d3a2; --warn:#ff7a7a; --line:#27314f;
+    --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+    --sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:radial-gradient(1200px 600px at 70% -10%,#16203f 0%,var(--bg) 55%);color:var(--ink);font-family:var(--sans);line-height:1.55}
+  a{color:var(--accent)}
+  header{padding:48px 24px 12px;max-width:1100px;margin:0 auto}
+  h1{font-size:clamp(26px,4vw,40px);margin:0 0 6px;letter-spacing:-.02em}
+  .sub{color:var(--muted);font-size:16px;max-width:760px}
+  .links{margin-top:16px;display:flex;gap:10px;flex-wrap:wrap}
+  .btn{display:inline-block;padding:8px 14px;border:1px solid var(--line);border-radius:10px;background:var(--panel);color:var(--ink);text-decoration:none;font-size:14px}
+  .btn:hover{border-color:var(--accent)}
+  main{max-width:1100px;margin:0 auto;padding:8px 24px 80px}
+  section{margin-top:36px}
+  h2{font-size:20px;margin:0 0 14px;letter-spacing:-.01em}
+  .meta{display:flex;gap:18px;flex-wrap:wrap;color:var(--muted);font-size:13px;font-family:var(--mono);margin-bottom:8px}
+  .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:14px}
+  .card{background:linear-gradient(180deg,var(--panel) 0%,var(--panel2) 100%);border:1px solid var(--line);border-radius:14px;padding:16px}
+  .card .k{color:var(--muted);font-size:12px;text-transform:uppercase;letter-spacing:.08em}
+  .card .v{font-size:28px;font-weight:700;margin-top:4px;font-variant-numeric:tabular-nums}
+  .card .v small{font-size:14px;color:var(--muted);font-weight:500}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:20px}
+  @media(max-width:820px){.grid2{grid-template-columns:1fr}}
+  .panel{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px}
+  .panel h3{margin:0 0 10px;font-size:15px;color:var(--ink)}
+  canvas{max-width:100%}
+  table{width:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}
+  th,td{padding:8px 10px;text-align:right;border-bottom:1px solid var(--line)}
+  th:first-child,td:first-child{text-align:left}
+  th{color:var(--muted);font-weight:600;font-size:12px;text-transform:uppercase;letter-spacing:.05em}
+  td.name{font-family:var(--mono);font-size:12px}
+  .tag{display:inline-block;padding:2px 7px;border-radius:6px;font-size:11px;font-family:var(--mono)}
+  .tag.tb{background:rgba(91,140,255,.16);color:#9db8ff}
+  .tag.sw{background:rgba(39,211,162,.16);color:#6ce6c2}
+  .mermaid{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px;overflow:auto}
+  code{font-family:var(--mono);background:var(--panel2);padding:1px 6px;border-radius:6px;font-size:13px}
+  pre{background:var(--panel2);border:1px solid var(--line);border-radius:12px;padding:14px;overflow:auto;font-size:12.5px}
+  footer{max-width:1100px;margin:0 auto;padding:24px;color:var(--muted);font-size:13px;border-top:1px solid var(--line)}
+  .note{color:var(--muted);font-size:13px;margin-top:8px}
+</style>
+</head>
+<body>
+<header>
+  <h1>Rate-Limiter Gateway — Benchmark Dashboard</h1>
+  <div class="sub">A Go reverse-proxy / API gateway with distributed rate limiting:
+    <strong>token-bucket</strong> and <strong>sliding-window</strong> algorithms over a pluggable
+    store (in-memory by default, Redis optional). The numbers below are <strong>measured</strong> by a
+    concurrent Go load driver hitting the real gateway in-process — no fabricated data.</div>
+  <div class="links">
+    <a class="btn" href="https://github.com/maddoxk/backend-rate-limiter-gateway">GitHub repo</a>
+    <a class="btn" href="./results.json">Raw results JSON</a>
+    <a class="btn" href="https://github.com/maddoxk/backend-rate-limiter-gateway#readme">README</a>
+  </div>
+</header>
+
+<main>
+  <section>
+    <div class="meta" id="runMeta"></div>
+    <div class="cards" id="summaryCards"></div>
+    <div class="note">Single-client scenarios show worst-case burst shedding; multi-tenant scenarios spread
+      load across 2,000 distinct client IPs to show per-client isolation under realistic traffic.</div>
+  </section>
+
+  <section class="grid2">
+    <div class="panel"><h3>Throughput — requests / second</h3><canvas id="rpsChart" height="220"></canvas></div>
+    <div class="panel"><h3>Latency percentiles (ms) — p50 / p95 / p99</h3><canvas id="latChart" height="220"></canvas></div>
+  </section>
+
+  <section class="grid2">
+    <div class="panel"><h3>Rate-limited (429) share of traffic</h3><canvas id="rejChart" height="220"></canvas></div>
+    <div class="panel"><h3>Admitted vs. rejected (request counts)</h3><canvas id="stackChart" height="220"></canvas></div>
+  </section>
+
+  <section>
+    <h2>Full results</h2>
+    <div class="panel" style="padding:0;overflow:auto">
+      <table id="resultsTable">
+        <thead><tr>
+          <th>Scenario</th><th>Algo</th><th>RPS</th><th>p50</th><th>p95</th><th>p99</th>
+          <th>max</th><th>2xx</th><th>429</th><th>429&nbsp;%</th>
+        </tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section>
+    <h2>Architecture</h2>
+    <div class="mermaid">
+flowchart LR
+  C[Clients] -->|HTTP| GW
+
+  subgraph GW[API Gateway]
+    direction TB
+    L[Logging&nbsp;middleware<br/>structured slog JSON]
+    M[Metrics&nbsp;middleware<br/>Prometheus counters/histograms]
+    R[Rate-limit&nbsp;middleware<br/>per-route limiter]
+    P[Reverse&nbsp;proxy<br/>httputil.ReverseProxy]
+    L --> M --> R --> P
+  end
+
+  R -->|Allow checks| ST{Pluggable&nbsp;Store}
+  ST -->|default| MEM[(In-memory<br/>sharded map)]
+  ST -->|optional| RDS[(Redis<br/>atomic Lua)]
+  P -->|forward| UP[Upstream services]
+  GW -->|/metrics| PROM[Prometheus]
+    </div>
+    <p class="note">Middleware order (outermost first): logging → metrics → rate-limit → proxy. Rate-limited
+      requests are still logged and counted. Each route picks token-bucket or sliding-window; both run over
+      whichever <code>Store</code> is configured.</p>
+  </section>
+
+  <section>
+    <h2>Per-route configuration</h2>
+    <p class="note">Routes are matched by longest path prefix. Example <code>config.yaml</code> used for the benchmark:</p>
+<pre>store: "memory"          # or "redis" + redis_addr for multi-replica
+upstream: "http://localhost:9000"
+
+routes:
+  - path_prefix: "/api/tokens"   # token bucket: smooth + bursty
+    algorithm: token_bucket
+    capacity: 50                 # burst size
+    rate_per_sec: 200            # sustained refill / client
+
+  - path_prefix: "/api/window"   # sliding window: precise quota
+    algorithm: sliding_window
+    limit: 100                   # max requests
+    window: 1s                   # per rolling second
+
+  - path_prefix: "/api/strict"   # tight quota
+    algorithm: sliding_window
+    limit: 20
+    window: 1s</pre>
+  </section>
+</main>
+
+<footer>
+  Generated from <code>docs/results.json</code> produced by <code>cmd/loadtest</code>.
+  © 2026 Maddox Krape · MIT License ·
+  <a href="https://github.com/maddoxk/backend-rate-limiter-gateway">github.com/maddoxk/backend-rate-limiter-gateway</a>
+</footer>
+
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
+<script type="module">
+  import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.esm.min.mjs';
+  mermaid.initialize({startOnLoad:true,theme:'dark',themeVariables:{
+    primaryColor:'#1b2440',primaryBorderColor:'#27314f',primaryTextColor:'#e8ecf7',
+    lineColor:'#5b8cff',fontFamily:'ui-monospace,monospace'}});
+</script>
+<script>
+const COL = {tb:'#5b8cff', sw:'#27d3a2', warn:'#ff7a7a', ok:'#27d3a2', muted:'#9aa6c7', grid:'#27314f'};
+const fmt = n => n>=1000 ? Math.round(n).toLocaleString() : n;
+
+fetch('./results.json').then(r=>r.json()).then(data=>{
+  const res = data.results;
+  Chart.defaults.color = '#9aa6c7';
+  Chart.defaults.font.family = 'ui-monospace,monospace';
+  Chart.defaults.borderColor = COL.grid;
+
+  // run meta
+  document.getElementById('runMeta').innerHTML = [
+    `generated: ${data.generated_at}`,
+    `backend: ${data.backend}`,
+    `${data.go_version}`,
+    `${data.num_cpu} vCPU`,
+    `target: ${data.target}`
+  ].map(s=>`<span>${s}</span>`).join('');
+
+  // summary cards: peak rps, best p99, max 429 burst, total requests
+  const peakRps = Math.max(...res.map(r=>r.throughput_rps));
+  const bestP99 = Math.min(...res.map(r=>r.p99_ms));
+  const maxRej  = Math.max(...res.map(r=>r.rate_limited_pct));
+  const total   = res.reduce((a,r)=>a+r.total,0);
+  const cards = [
+    {k:'Peak throughput', v:`${fmt(peakRps)} <small>req/s</small>`},
+    {k:'Best p99 latency', v:`${bestP99.toFixed(1)} <small>ms</small>`},
+    {k:'Max burst shed', v:`${maxRej.toFixed(1)}<small>% 429</small>`},
+    {k:'Requests measured', v:`${fmt(total)}`},
+  ];
+  document.getElementById('summaryCards').innerHTML = cards.map(c=>
+    `<div class="card"><div class="k">${c.k}</div><div class="v">${c.v}</div></div>`).join('');
+
+  const labels = res.map(r=>r.name);
+  const barColors = res.map(r=>r.algorithm==='token_bucket'?COL.tb:COL.sw);
+  const baseOpts = scales => ({responsive:true,plugins:{legend:{labels:{boxWidth:12}}},scales});
+
+  new Chart(rpsChart,{type:'bar',data:{labels,datasets:[{label:'req/s',data:res.map(r=>r.throughput_rps),backgroundColor:barColors,borderRadius:6}]},
+    options:baseOpts({x:{ticks:{display:false}},y:{beginAtZero:true,grid:{color:COL.grid}}})});
+
+  new Chart(latChart,{type:'bar',data:{labels,datasets:[
+    {label:'p50',data:res.map(r=>r.p50_ms),backgroundColor:'#3a5fb0',borderRadius:4},
+    {label:'p95',data:res.map(r=>r.p95_ms),backgroundColor:'#5b8cff',borderRadius:4},
+    {label:'p99',data:res.map(r=>r.p99_ms),backgroundColor:'#a9c2ff',borderRadius:4},
+  ]},options:baseOpts({x:{ticks:{display:false}},y:{beginAtZero:true,grid:{color:COL.grid}}})});
+
+  new Chart(rejChart,{type:'bar',data:{labels,datasets:[{label:'429 %',data:res.map(r=>r.rate_limited_pct),
+    backgroundColor:res.map(r=>r.rate_limited_pct>50?COL.warn:COL.ok),borderRadius:6}]},
+    options:baseOpts({x:{ticks:{display:false}},y:{beginAtZero:true,max:100,grid:{color:COL.grid}}})});
+
+  new Chart(stackChart,{type:'bar',data:{labels,datasets:[
+    {label:'2xx admitted',data:res.map(r=>r.status_2xx),backgroundColor:COL.ok},
+    {label:'429 rejected',data:res.map(r=>r.status_429),backgroundColor:COL.warn},
+  ]},options:{responsive:true,plugins:{legend:{labels:{boxWidth:12}}},
+    scales:{x:{stacked:true,ticks:{display:false}},y:{stacked:true,beginAtZero:true,grid:{color:COL.grid}}}});
+
+  // table
+  const tb = document.querySelector('#resultsTable tbody');
+  tb.innerHTML = res.map(r=>{
+    const tag = r.algorithm==='token_bucket'?'<span class="tag tb">token_bucket</span>':'<span class="tag sw">sliding_window</span>';
+    return `<tr>
+      <td class="name">${r.name}</td><td>${tag}</td>
+      <td>${fmt(r.throughput_rps)}</td><td>${r.p50_ms}</td><td>${r.p95_ms}</td><td>${r.p99_ms}</td>
+      <td>${r.max_ms}</td><td>${fmt(r.status_2xx)}</td><td>${fmt(r.status_429)}</td><td>${r.rate_limited_pct}%</td>
+    </tr>`;
+  }).join('');
+}).catch(e=>{
+  document.getElementById('summaryCards').innerHTML =
+    `<div class="card"><div class="k">error</div><div class="v" style="font-size:16px">Could not load results.json</div></div>`;
+  console.error(e);
+});
+</script>
+</body>
+</html>
